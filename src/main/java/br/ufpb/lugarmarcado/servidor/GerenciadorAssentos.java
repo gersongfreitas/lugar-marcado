@@ -48,26 +48,87 @@ public class GerenciadorAssentos {
         return reservas.get(id);
     }
 
+    /**
+     * Reserva todos os assentos pedidos ou nenhum (tudo ou nada).
+     * Devolve a reserva criada ou a lista dos assentos que já estavam ocupados.
+     */
     public ResultadoReserva reservar(int idSessao, List<Integer> numeros) {
-        if (numeros.size() != 1) {
-            throw new IllegalArgumentException("por enquanto, um assento por pedido");
+        Sessao sessao = sessao(idSessao);
+        if (numeros.isEmpty()) {
+            throw new IllegalArgumentException("nenhum assento pedido");
         }
-        Assento assento = sessao(idSessao).assento(numeros.get(0));
+        // Ordem crescente e sem repetidos: todas as threads travam na mesma ordem,
+        // então nunca há espera circular (A segura 5 e quer 6 enquanto B segura 6 e quer 5).
+        List<Assento> assentos = numeros.stream().distinct().sorted().map(sessao::assento).toList();
 
-        assento.trava().lock();
+        travar(assentos);
         try {
-            // REGIÃO CRÍTICA. "Está livre?" e "marcar como reservado" ficam sob a MESMA trava.
-            // Sem ela, duas threads podiam ver LIVRE ao mesmo tempo e as duas reservariam (double booking).
-            if (assento.estado() != EstadoAssento.LIVRE) {
-                return ResultadoReserva.falha(List.of(assento.numero()));
+            // REGIÃO CRÍTICA. "Estão livres?" e "marcar como reservados" ficam sob as MESMAS travas.
+            // Sem elas, duas threads podiam ver LIVRE ao mesmo tempo e as duas reservariam (double booking).
+            List<Integer> ocupados = assentos.stream()
+                    .filter(a -> a.estado() != EstadoAssento.LIVRE)
+                    .map(Assento::numero)
+                    .toList();
+            if (!ocupados.isEmpty()) {
+                return ResultadoReserva.falha(ocupados);
             }
-            Reserva reserva = new Reserva(idSessao, List.of(assento.numero()));
-            assento.mudar(EstadoAssento.RESERVADO, reserva.id());
+            Reserva reserva = new Reserva(idSessao, assentos.stream().map(Assento::numero).toList());
+            for (Assento a : assentos) {
+                a.mudar(EstadoAssento.RESERVADO, reserva.id());
+            }
             reservas.put(reserva.id(), reserva);
             return ResultadoReserva.ok(reserva);
         } finally {
-            // finally: a trava é solta mesmo se algo lançar exceção, senão o assento ficaria preso para sempre.
-            assento.trava().unlock();
+            // finally: as travas são soltas mesmo se algo lançar exceção, senão os assentos ficariam presos.
+            destravar(assentos);
+        }
+    }
+
+    /** Cancela uma reserva ATIVA: os assentos voltam a LIVRE. Devolve false se não havia o que cancelar. */
+    public boolean cancelar(long idReserva) {
+        return encerrar(idReserva, Reserva.Estado.CANCELADA);
+    }
+
+    private boolean encerrar(long idReserva, Reserva.Estado estadoFinal) {
+        Reserva reserva = reservas.get(idReserva);
+        if (reserva == null) {
+            return false;
+        }
+        // reserva.assentos() já está em ordem crescente: mesma ordem de travas do reservar.
+        List<Assento> assentos = assentosDe(reserva);
+        travar(assentos);
+        try {
+            // O estado da reserva é conferido DENTRO da região crítica: se duas threads tentarem
+            // encerrar a mesma reserva, só a primeira encontra ATIVA.
+            if (reserva.estado() != Reserva.Estado.ATIVA) {
+                return false;
+            }
+            reserva.mudar(estadoFinal);
+            for (Assento a : assentos) {
+                if (a.idReserva() == reserva.id()) {
+                    a.mudar(EstadoAssento.LIVRE, 0);
+                }
+            }
+            return true;
+        } finally {
+            destravar(assentos);
+        }
+    }
+
+    private List<Assento> assentosDe(Reserva reserva) {
+        Sessao sessao = sessao(reserva.sessao());
+        return reserva.assentos().stream().map(sessao::assento).toList();
+    }
+
+    private static void travar(List<Assento> assentos) {
+        for (Assento a : assentos) {
+            a.trava().lock();
+        }
+    }
+
+    private static void destravar(List<Assento> assentos) {
+        for (Assento a : assentos) {
+            a.trava().unlock();
         }
     }
 

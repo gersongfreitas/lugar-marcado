@@ -51,4 +51,40 @@ class GerenciadorAssentosTest {
         long reservados = gerenciador.mapa(1).stream().filter(e -> e == EstadoAssento.RESERVADO).count();
         assertEquals(reservados, sucessos.get());
     }
+
+    @Test
+    void reservaMultiplaETudoOuNada() {
+        assertTrue(gerenciador.reservar(1, List.of(3)).sucesso());
+        ResultadoReserva falha = gerenciador.reservar(1, List.of(4, 3, 2));
+        assertEquals(List.of(3), falha.ocupados());
+        assertEquals(EstadoAssento.LIVRE, gerenciador.mapa(1).get(1)); // assento 2 não ficou preso
+
+        ResultadoReserva ok = gerenciador.reservar(1, List.of(6, 5, 5));
+        assertEquals(List.of(5, 6), ok.reserva().assentos());
+    }
+
+    @Test
+    void cancelarLiberaOsAssentosUmaVezSo() {
+        long id = gerenciador.reservar(1, List.of(5, 6)).reserva().id();
+        assertTrue(gerenciador.cancelar(id));
+        assertFalse(gerenciador.cancelar(id));
+        assertFalse(gerenciador.cancelar(-1));
+        assertEquals(EstadoAssento.LIVRE, gerenciador.mapa(1).get(4));
+        assertTrue(gerenciador.reservar(1, List.of(5, 6)).sucesso());
+    }
+
+    @Test
+    @Timeout(10)
+    void pedidosCruzadosNaoTravamNoModoSeguro() throws InterruptedException {
+        List<List<Integer>> pedidos = List.of(List.of(5, 6), List.of(6, 5));
+        emParalelo(2, i -> {
+            for (int repeticao = 0; repeticao < 1000; repeticao++) {
+                ResultadoReserva r = gerenciador.reservar(1, pedidos.get(i));
+                if (r.sucesso()) {
+                    gerenciador.cancelar(r.reserva().id());
+                }
+            }
+        });
+        assertEquals(new Auditoria(0, 0), gerenciador.auditar(1));
+    }
 }
