@@ -120,12 +120,44 @@ public class GerenciadorAssentos {
         return emAndamento.values().stream().filter(inicio -> agora - inicio > limite.toNanos()).count();
     }
 
-    /** Cancela uma reserva ATIVA: os assentos voltam a LIVRE. Devolve false se não havia o que cancelar. */
-    public boolean cancelar(long idReserva) {
-        return encerrar(idReserva, Reserva.Estado.CANCELADA);
+    /**
+     * Confirma (paga) uma reserva ATIVA: os assentos viram VENDIDO.
+     * Devolve true se a reserva terminou CONFIRMADA; false se ela expirou, foi cancelada ou não existe.
+     */
+    public boolean confirmar(long idReserva) {
+        Reserva reserva = reservas.get(idReserva);
+        if (reserva == null) {
+            return false;
+        }
+        // Simula o gateway de pagamento ANTES de travar. Dormir segurando a trava faria todo mundo
+        // que quer estes assentos esperar o pagamento alheio.
+        if (!config.atrasoPagamento().isZero()) {
+            dormir(config.atrasoPagamento().toMillis());
+        }
+        List<Assento> assentos = assentosDe(reserva);
+        travar(assentos);
+        try {
+            // Conferido DENTRO da região crítica: confirmar e expirar podem disputar a mesma reserva,
+            // e só quem encontrar ATIVA vence.
+            if (reserva.estado() != Reserva.Estado.ATIVA) {
+                return reserva.estado() == Reserva.Estado.CONFIRMADA;
+            }
+            reserva.mudar(Reserva.Estado.CONFIRMADA);
+            for (Assento a : assentos) {
+                a.mudar(EstadoAssento.VENDIDO, reserva.id());
+            }
+            return true;
+        } finally {
+            destravar(assentos);
+        }
     }
 
-    private boolean encerrar(long idReserva, Reserva.Estado estadoFinal) {
+    /** Cancela uma reserva ATIVA: os assentos voltam a LIVRE. Devolve false se não havia o que cancelar. */
+    public boolean cancelar(long idReserva) {
+        return terminar(idReserva, Reserva.Estado.CANCELADA);
+    }
+
+    private boolean terminar(long idReserva, Reserva.Estado estadoFinal) {
         Reserva reserva = reservas.get(idReserva);
         if (reserva == null) {
             return false;

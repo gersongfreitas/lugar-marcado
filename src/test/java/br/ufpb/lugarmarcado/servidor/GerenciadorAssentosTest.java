@@ -87,4 +87,21 @@ class GerenciadorAssentosTest {
         });
         assertEquals(new Auditoria(0, 0), gerenciador.auditar(1));
     }
+
+    @Test
+    void confirmarVendeOsAssentosSoSeAReservaEstiverAtiva() {
+        GerenciadorAssentos comPagamento = new GerenciadorAssentos(
+                Config.de(new String[] {"--atraso-pagamento=20"}), new Sessao(1, "Sessão 1", 10));
+        long vendida = comPagamento.reservar(1, List.of(1, 2)).reserva().id();
+        assertTrue(comPagamento.confirmar(vendida));
+        assertTrue(comPagamento.confirmar(vendida)); // confirmar de novo não muda nada
+        assertEquals(List.of(EstadoAssento.VENDIDO, EstadoAssento.VENDIDO), comPagamento.mapa(1).subList(0, 2));
+        assertFalse(comPagamento.cancelar(vendida));
+
+        long cancelada = comPagamento.reservar(1, List.of(3)).reserva().id();
+        comPagamento.cancelar(cancelada);
+        assertFalse(comPagamento.confirmar(cancelada));
+        assertFalse(comPagamento.confirmar(-1));
+        assertEquals(new Auditoria(2, 0), comPagamento.auditar(1));
+    }
 }
