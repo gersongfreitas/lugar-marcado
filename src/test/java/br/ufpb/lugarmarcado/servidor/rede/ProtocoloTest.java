@@ -71,7 +71,13 @@ class ProtocoloTest {
     @Test
     void inscrever() {
         assertEquals("INSCRITO", protocolo.processarLinha("INSCREVER 40000"));
+        assertEquals("INSCRITO", protocolo.processarLinha("INSCREVER 40001")); // troca, não acumula
+        assertEquals(1, notificador.totalInscritos());
         assertTrue(protocolo.processarLinha("INSCREVER 99999").startsWith("ERRO"));
+        assertEquals(1, notificador.totalInscritos()); // o erro não derruba a inscrição válida
+
+        protocolo.encerrar(); // conexão terminou
+        assertEquals(0, notificador.totalInscritos());
     }
 
     @Test

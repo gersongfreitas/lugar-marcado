@@ -27,6 +27,7 @@ public class Protocolo {
     private final NotificadorUdp notificador;
     private final InetAddress enderecoCliente;
     private final boolean esperaPermitida;
+    private InetSocketAddress inscricao; // só a thread desta conexão usa: não precisa de trava
 
     /** esperaPermitida = false no modelo iterativo: um ESPERAR bloquearia o servidor inteiro. */
     public Protocolo(GerenciadorAssentos gerenciador, NotificadorUdp notificador, InetAddress enderecoCliente,
@@ -93,8 +94,19 @@ public class Protocolo {
 
     /** O cliente recebe as mudanças por UDP no mesmo IP da conexão TCP, na porta que ele informou. */
     private String inscrever(int portaUdp) {
-        notificador.inscrever(new InetSocketAddress(enderecoCliente, portaUdp));
+        InetSocketAddress nova = new InetSocketAddress(enderecoCliente, portaUdp); // porta inválida lança aqui
+        encerrar(); // uma inscrição por conexão: troca a anterior, se houver
+        inscricao = nova;
+        notificador.inscrever(inscricao);
         return "INSCRITO";
+    }
+
+    /** Fim da conexão: desfaz a inscrição UDP deste cliente. */
+    public void encerrar() {
+        if (inscricao != null) {
+            notificador.desinscrever(inscricao);
+            inscricao = null;
+        }
     }
 
     private String auditar(int sessao) {

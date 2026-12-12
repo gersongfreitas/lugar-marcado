@@ -21,8 +21,8 @@ public class NotificadorUdp {
     // LinkedBlockingQueue sem limite: offer nunca bloqueia quem está segurando trava.
     private final BlockingQueue<Evento> eventos = new LinkedBlockingQueue<>();
 
-    // Endereços UDP dos clientes inscritos. newKeySet: atendentes inscrevem enquanto o notificador percorre.
-    // shortcut: inscritos nunca saem quando o cliente desconecta; datagrama para porta fechada só se perde.
+    // Endereços UDP dos clientes inscritos. newKeySet: atendentes inscrevem e removem enquanto o
+    // notificador percorre o conjunto (o iterador não lança ConcurrentModificationException).
     private final Set<InetSocketAddress> inscritos = ConcurrentHashMap.newKeySet();
 
     private final DatagramSocket socket;
@@ -41,6 +41,15 @@ public class NotificadorUdp {
 
     public void inscrever(InetSocketAddress endereco) {
         inscritos.add(endereco);
+    }
+
+    /** Chamado quando o cliente desconecta: para de mandar datagramas para ele. */
+    public void desinscrever(InetSocketAddress endereco) {
+        inscritos.remove(endereco);
+    }
+
+    public int totalInscritos() {
+        return inscritos.size();
     }
 
     private void enviarEventos() {

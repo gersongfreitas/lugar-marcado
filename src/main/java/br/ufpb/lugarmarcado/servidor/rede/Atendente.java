@@ -34,6 +34,8 @@ public class Atendente implements Runnable {
             } while (!resposta.equals("TCHAU"));
         } catch (IOException e) {
             // Cliente desconectou (EOFException) ou o servidor fechou o socket no encerramento: fim do atendimento.
+        } finally {
+            protocolo.encerrar();
         }
     }
 }
