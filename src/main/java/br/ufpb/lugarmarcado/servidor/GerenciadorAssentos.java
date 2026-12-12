@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -44,6 +45,12 @@ public class GerenciadorAssentos {
     // Quem quer saber das mudanças de assento (o NotificadorUdp). volatile: definido uma vez,
     // na subida do servidor, e lido por todas as threads de atendimento.
     private volatile Consumer<Evento> aoMudarAssento = evento -> {};
+
+    // Contadores do painel. LongAdder: muitas threads somam ao mesmo tempo e o painel lê só 1 vez por
+    // segundo; cada thread soma numa célula própria, sem disputar um único AtomicLong.
+    private final LongAdder reservasFeitas = new LongAdder();
+    private final LongAdder vendas = new LongAdder();
+    private final LongAdder conflitosEvitados = new LongAdder();
 
     public GerenciadorAssentos(Config config, Sessao... sessoes) {
         this.config = config;
@@ -128,6 +135,7 @@ public class GerenciadorAssentos {
                 .map(Assento::numero)
                 .toList();
         if (!ocupados.isEmpty()) {
+            conflitosEvitados.increment();
             return ResultadoReserva.falha(ocupados);
         }
         if (config.modo() == Config.Modo.SEM_SINCRONIZACAO) {
@@ -141,6 +149,7 @@ public class GerenciadorAssentos {
             avisar(idSessao, a);
         }
         registrar(reserva);
+        reservasFeitas.increment();
         return ResultadoReserva.ok(reserva);
     }
 
@@ -189,6 +198,19 @@ public class GerenciadorAssentos {
         return filas.get(idSessao).tamanho();
     }
 
+    public long reservasFeitas() {
+        return reservasFeitas.sum();
+    }
+
+    public long vendas() {
+        return vendas.sum();
+    }
+
+    /** Pedidos recusados porque o assento já tinha dono: cada um seria um double booking sem as travas. */
+    public long conflitosEvitados() {
+        return conflitosEvitados.sum();
+    }
+
     /** Quantas reservas estão em andamento há mais tempo que o limite (sinal de deadlock). */
     public long reservasPresas(Duration limite) {
         long agora = System.nanoTime();
@@ -218,6 +240,7 @@ public class GerenciadorAssentos {
                 return reserva.estado() == Reserva.Estado.CONFIRMADA;
             }
             reserva.mudar(Reserva.Estado.CONFIRMADA);
+            vendas.increment();
             for (Assento a : assentos) {
                 a.mudar(EstadoAssento.VENDIDO, reserva.id());
                 avisar(reserva.sessao(), a);
