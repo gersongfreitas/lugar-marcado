@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Timeout;
 class EstrategiaAtendimentoTest {
 
     @ParameterizedTest
-    @ValueSource(strings = {"iterativo", "thread"})
+    @ValueSource(strings = {"iterativo", "thread", "pool", "virtual"})
     @Timeout(10)
     void executaTodosOsAtendimentosEEsperaNoEncerramento(String modelo) throws InterruptedException {
         EstrategiaAtendimento estrategia = EstrategiaAtendimento.de(Config.de(new String[] {"--modelo=" + modelo}));
