@@ -75,4 +75,20 @@ public class GerenciadorAssentos {
     public List<EstadoAssento> mapa(int idSessao) {
         return sessao(idSessao).assentos().stream().map(Assento::estado).toList();
     }
+
+    /**
+     * Conta vendidos e duplicados. Duplicado = assento reivindicado por mais de uma reserva válida
+     * (ATIVA ou CONFIRMADA). Olha as reservas, não o assento, porque o assento só guarda o último dono.
+     */
+    public Auditoria auditar(int idSessao) {
+        Sessao sessao = sessao(idSessao);
+        long vendidos = sessao.assentos().stream().filter(a -> a.estado() == EstadoAssento.VENDIDO).count();
+        Map<Integer, Long> donosPorAssento = reservas.values().stream()
+                .filter(r -> r.sessao() == idSessao)
+                .filter(r -> r.estado() == Reserva.Estado.ATIVA || r.estado() == Reserva.Estado.CONFIRMADA)
+                .flatMap(r -> r.assentos().stream())
+                .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+        long duplicados = donosPorAssento.values().stream().filter(donos -> donos > 1).count();
+        return new Auditoria(vendidos, duplicados);
+    }
 }

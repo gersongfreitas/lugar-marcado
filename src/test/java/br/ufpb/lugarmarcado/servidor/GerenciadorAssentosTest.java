@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import br.ufpb.lugarmarcado.dominio.EstadoAssento;
 import br.ufpb.lugarmarcado.dominio.Sessao;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -34,5 +35,20 @@ class GerenciadorAssentosTest {
             }
         });
         assertEquals(1, sucessos.get());
+    }
+
+    @Test
+    @Timeout(10)
+    void milThreadsEmAssentosAleatoriosNuncaDuplicam() throws InterruptedException {
+        AtomicInteger sucessos = new AtomicInteger();
+        emParalelo(1000, i -> {
+            int assento = ThreadLocalRandom.current().nextInt(1, 201);
+            if (gerenciador.reservar(1, List.of(assento)).sucesso()) {
+                sucessos.incrementAndGet();
+            }
+        });
+        assertEquals(new Auditoria(0, 0), gerenciador.auditar(1));
+        long reservados = gerenciador.mapa(1).stream().filter(e -> e == EstadoAssento.RESERVADO).count();
+        assertEquals(reservados, sucessos.get());
     }
 }
