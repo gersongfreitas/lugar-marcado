@@ -1,5 +1,6 @@
 package br.ufpb.lugarmarcado.servidor;
 
+import static br.ufpb.lugarmarcado.Concorrencia.emParalelo;
 import static org.junit.jupiter.api.Assertions.*;
 
 import br.ufpb.lugarmarcado.dominio.EstadoAssento;
@@ -43,5 +44,30 @@ class ExpiracaoTest {
         Thread.sleep(400);
         assertEquals(EstadoAssento.VENDIDO, gerenciador.mapa(1).get(2));
         assertEquals(Reserva.Estado.CONFIRMADA, gerenciador.reserva(id).estado());
+    }
+
+    @Test
+    @Timeout(30)
+    void corridaEntreConfirmarEExpirarSempreTerminaCoerente() throws Exception {
+        GerenciadorAssentos g = new GerenciadorAssentos(Config.padrao(), new Sessao(1, "Sessão 1", 500));
+        try {
+            for (int assento = 1; assento <= 500; assento++) {
+                Reserva reserva = g.reservar(1, List.of(assento)).reserva();
+                // Duas threads largam juntas: uma confirma, a outra expira a MESMA reserva.
+                emParalelo(2, i -> {
+                    if (i == 0) {
+                        g.confirmar(reserva.id());
+                    } else {
+                        g.expirar(reserva.id());
+                    }
+                });
+                EstadoAssento estadoAssento = g.mapa(1).get(assento - 1);
+                boolean vendida = estadoAssento == EstadoAssento.VENDIDO && reserva.estado() == Reserva.Estado.CONFIRMADA;
+                boolean expirada = estadoAssento == EstadoAssento.LIVRE && reserva.estado() == Reserva.Estado.EXPIRADA;
+                assertTrue(vendida || expirada, "incoerente: assento " + estadoAssento + ", reserva " + reserva.estado());
+            }
+        } finally {
+            g.encerrar();
+        }
     }
 }
