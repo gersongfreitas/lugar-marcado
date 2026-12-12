@@ -9,7 +9,11 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -32,10 +36,15 @@ public class GerenciadorAssentos {
 
     private final AgendadorExpiracao agendador = new AgendadorExpiracao();
 
+    // Uma fila de espera por sessão. O mapa é fixo; cada fila é thread-safe.
+    private final Map<Integer, FilaEspera> filas;
+
     public GerenciadorAssentos(Config config, Sessao... sessoes) {
         this.config = config;
         this.sessoes = Arrays.stream(sessoes)
                 .collect(Collectors.toUnmodifiableMap(Sessao::id, Function.identity()));
+        this.filas = Arrays.stream(sessoes)
+                .collect(Collectors.toUnmodifiableMap(Sessao::id, s -> new FilaEspera()));
     }
 
     public Collection<Sessao> sessoes() {
@@ -112,9 +121,53 @@ public class GerenciadorAssentos {
         for (Assento a : assentos) {
             a.mudar(EstadoAssento.RESERVADO, reserva.id());
         }
+        registrar(reserva);
+        return ResultadoReserva.ok(reserva);
+    }
+
+    /** Guarda a reserva e agenda a expiração dela para daqui a ttl. */
+    private void registrar(Reserva reserva) {
         reservas.put(reserva.id(), reserva);
         reserva.definirExpiracao(agendador.agendar(() -> expirar(reserva.id()), config.ttl()));
-        return ResultadoReserva.ok(reserva);
+    }
+
+    /**
+     * Pede um assento qualquer da sessão. Se não houver livre, entra na fila e BLOQUEIA até um
+     * assento ser liberado para esta thread ou o tempo acabar. Devolve a reserva, ou null no timeout.
+     */
+    public Reserva esperar(int idSessao, Duration timeout) {
+        for (Assento a : sessao(idSessao).assentos()) {
+            if (a.estado() == EstadoAssento.LIVRE) {
+                ResultadoReserva r = reservar(idSessao, List.of(a.numero()));
+                if (r.sucesso()) {
+                    return r.reserva();
+                }
+            }
+        }
+        // shortcut: um assento liberado entre a busca acima e a entrada na fila fica LIVRE sem ir
+        // para ninguém; o cliente espera até o próximo ou até o timeout. Raro, e não quebra nenhuma invariante.
+        FilaEspera fila = filas.get(idSessao);
+        CompletableFuture<Reserva> espera = fila.entrar();
+        try {
+            return espera.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt(); // preserva o pedido de interrupção (encerramento)
+            }
+            // Desiste. Se o cancel falhar é porque o liberador entregou a reserva neste exato instante:
+            // fica com ela, senão o assento ficaria reservado para ninguém.
+            if (espera.cancel(false)) {
+                fila.sair(espera);
+                return null;
+            }
+            return espera.join();
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public int tamanhoFila(int idSessao) {
+        return filas.get(idSessao).tamanho();
     }
 
     /** Quantas reservas estão em andamento há mais tempo que o limite (sinal de deadlock). */
@@ -184,13 +237,36 @@ public class GerenciadorAssentos {
             reserva.cancelarExpiracao();
             for (Assento a : assentos) {
                 if (a.idReserva() == reserva.id()) {
-                    a.mudar(EstadoAssento.LIVRE, 0);
+                    liberar(reserva.sessao(), a);
                 }
             }
             return true;
         } finally {
             destravar(assentos);
         }
+    }
+
+    /**
+     * Chamado COM a trava do assento. Entrega o assento ao primeiro da fila que ainda espera
+     * (criando a reserva dele aqui dentro, sem soltar a trava); se a fila estiver vazia, marca LIVRE.
+     * Por estar na região crítica, ninguém "fura a fila" reservando o assento no meio do caminho.
+     */
+    private void liberar(int idSessao, Assento assento) {
+        FilaEspera fila = filas.get(idSessao);
+        CompletableFuture<Reserva> espera;
+        while ((espera = fila.proximo()) != null) {
+            Reserva nova = new Reserva(idSessao, List.of(assento.numero()));
+            assento.mudar(EstadoAssento.RESERVADO, nova.id());
+            // Registra ANTES de entregar: quem recebe pode confirmar na hora e precisa achar a reserva.
+            registrar(nova);
+            if (espera.complete(nova)) {
+                return;
+            }
+            // O cliente desistiu entre proximo() e complete(): desfaz e tenta o próximo da fila.
+            nova.cancelarExpiracao();
+            reservas.remove(nova.id());
+        }
+        assento.mudar(EstadoAssento.LIVRE, 0);
     }
 
     /** Desliga o agendador de expiração. */
