@@ -30,6 +30,8 @@ public class GerenciadorAssentos {
     // Vigia de reservas presas: thread que está reservando -> instante (nanoTime) em que começou.
     private final Map<Thread, Long> emAndamento = new ConcurrentHashMap<>();
 
+    private final AgendadorExpiracao agendador = new AgendadorExpiracao();
+
     public GerenciadorAssentos(Config config, Sessao... sessoes) {
         this.config = config;
         this.sessoes = Arrays.stream(sessoes)
@@ -111,6 +113,7 @@ public class GerenciadorAssentos {
             a.mudar(EstadoAssento.RESERVADO, reserva.id());
         }
         reservas.put(reserva.id(), reserva);
+        reserva.definirExpiracao(agendador.agendar(() -> expirar(reserva.id()), config.ttl()));
         return ResultadoReserva.ok(reserva);
     }
 
@@ -146,6 +149,7 @@ public class GerenciadorAssentos {
             for (Assento a : assentos) {
                 a.mudar(EstadoAssento.VENDIDO, reserva.id());
             }
+            reserva.cancelarExpiracao();
             return true;
         } finally {
             destravar(assentos);
@@ -155,6 +159,11 @@ public class GerenciadorAssentos {
     /** Cancela uma reserva ATIVA: os assentos voltam a LIVRE. Devolve false se não havia o que cancelar. */
     public boolean cancelar(long idReserva) {
         return terminar(idReserva, Reserva.Estado.CANCELADA);
+    }
+
+    /** Chamado pelo agendador quando o ttl acaba. Pacote: os testes forçam a corrida com confirmar. */
+    void expirar(long idReserva) {
+        terminar(idReserva, Reserva.Estado.EXPIRADA);
     }
 
     private boolean terminar(long idReserva, Reserva.Estado estadoFinal) {
@@ -172,6 +181,7 @@ public class GerenciadorAssentos {
                 return false;
             }
             reserva.mudar(estadoFinal);
+            reserva.cancelarExpiracao();
             for (Assento a : assentos) {
                 if (a.idReserva() == reserva.id()) {
                     a.mudar(EstadoAssento.LIVRE, 0);
@@ -181,6 +191,11 @@ public class GerenciadorAssentos {
         } finally {
             destravar(assentos);
         }
+    }
+
+    /** Desliga o agendador de expiração. */
+    public void encerrar() throws InterruptedException {
+        agendador.encerrar();
     }
 
     private List<Assento> assentosDe(Reserva reserva) {
