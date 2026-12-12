@@ -60,8 +60,10 @@ public class GerenciadorAssentos {
         // Ordem crescente e sem repetidos: todas as threads travam na mesma ordem,
         // então nunca há espera circular (A segura 5 e quer 6 enquanto B segura 6 e quer 5).
         List<Assento> assentos = numeros.stream().distinct().sorted().map(sessao::assento).toList();
+        // Modo de demonstração: sem nenhuma trava, a região crítica fica desprotegida.
+        List<Assento> travas = config.modo() == Config.Modo.SEM_SINCRONIZACAO ? List.of() : assentos;
 
-        travar(assentos);
+        travar(travas);
         try {
             // REGIÃO CRÍTICA. "Estão livres?" e "marcar como reservados" ficam sob as MESMAS travas.
             // Sem elas, duas threads podiam ver LIVRE ao mesmo tempo e as duas reservariam (double booking).
@@ -72,6 +74,11 @@ public class GerenciadorAssentos {
             if (!ocupados.isEmpty()) {
                 return ResultadoReserva.falha(ocupados);
             }
+            if (config.modo() == Config.Modo.SEM_SINCRONIZACAO) {
+                // Alarga a janela entre "verificar" e "marcar": outras threads também veem LIVRE
+                // e reservam o mesmo assento. É o double booking da demonstração.
+                dormir(1);
+            }
             Reserva reserva = new Reserva(idSessao, assentos.stream().map(Assento::numero).toList());
             for (Assento a : assentos) {
                 a.mudar(EstadoAssento.RESERVADO, reserva.id());
@@ -80,7 +87,7 @@ public class GerenciadorAssentos {
             return ResultadoReserva.ok(reserva);
         } finally {
             // finally: as travas são soltas mesmo se algo lançar exceção, senão os assentos ficariam presos.
-            destravar(assentos);
+            destravar(travas);
         }
     }
 
@@ -129,6 +136,15 @@ public class GerenciadorAssentos {
     private static void destravar(List<Assento> assentos) {
         for (Assento a : assentos) {
             a.trava().unlock();
+        }
+    }
+
+    /** Pausa usada só nos modos de demonstração. Se interrompida, preserva o sinal de interrupção. */
+    private static void dormir(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
