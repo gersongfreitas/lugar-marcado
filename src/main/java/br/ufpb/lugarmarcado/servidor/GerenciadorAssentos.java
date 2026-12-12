@@ -4,6 +4,7 @@ import br.ufpb.lugarmarcado.dominio.Assento;
 import br.ufpb.lugarmarcado.dominio.EstadoAssento;
 import br.ufpb.lugarmarcado.dominio.Reserva;
 import br.ufpb.lugarmarcado.dominio.Sessao;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -25,6 +26,9 @@ public class GerenciadorAssentos {
 
     // ConcurrentHashMap: várias threads registram e consultam reservas ao mesmo tempo.
     private final Map<Long, Reserva> reservas = new ConcurrentHashMap<>();
+
+    // Vigia de reservas presas: thread que está reservando -> instante (nanoTime) em que começou.
+    private final Map<Thread, Long> emAndamento = new ConcurrentHashMap<>();
 
     public GerenciadorAssentos(Config config, Sessao... sessoes) {
         this.config = config;
@@ -63,32 +67,47 @@ public class GerenciadorAssentos {
         // Modo de demonstração: sem nenhuma trava, a região crítica fica desprotegida.
         List<Assento> travas = config.modo() == Config.Modo.SEM_SINCRONIZACAO ? List.of() : assentos;
 
-        travar(travas);
+        // Vigia: registra quando esta thread começou a reservar. Se ela ficar presa num deadlock,
+        // o registro envelhece e reservasPresas() acusa. ConcurrentHashMap: muitas threads ao mesmo tempo.
+        emAndamento.put(Thread.currentThread(), System.nanoTime());
         try {
-            // REGIÃO CRÍTICA. "Estão livres?" e "marcar como reservados" ficam sob as MESMAS travas.
-            // Sem elas, duas threads podiam ver LIVRE ao mesmo tempo e as duas reservariam (double booking).
-            List<Integer> ocupados = assentos.stream()
-                    .filter(a -> a.estado() != EstadoAssento.LIVRE)
-                    .map(Assento::numero)
-                    .toList();
-            if (!ocupados.isEmpty()) {
-                return ResultadoReserva.falha(ocupados);
-            }
-            if (config.modo() == Config.Modo.SEM_SINCRONIZACAO) {
-                // Alarga a janela entre "verificar" e "marcar": outras threads também veem LIVRE
-                // e reservam o mesmo assento. É o double booking da demonstração.
-                dormir(1);
-            }
-            Reserva reserva = new Reserva(idSessao, assentos.stream().map(Assento::numero).toList());
-            for (Assento a : assentos) {
-                a.mudar(EstadoAssento.RESERVADO, reserva.id());
-            }
-            reservas.put(reserva.id(), reserva);
-            return ResultadoReserva.ok(reserva);
+            travar(travas);
+            return reservarComTravas(idSessao, assentos);
         } finally {
             // finally: as travas são soltas mesmo se algo lançar exceção, senão os assentos ficariam presos.
             destravar(travas);
+            emAndamento.remove(Thread.currentThread());
         }
+    }
+
+    /** Chamado com as travas de todos os assentos já seguras (exceto no modo SEM_SINCRONIZACAO). */
+    private ResultadoReserva reservarComTravas(int idSessao, List<Assento> assentos) {
+        // REGIÃO CRÍTICA. "Estão livres?" e "marcar como reservados" ficam sob as MESMAS travas.
+        // Sem elas, duas threads podiam ver LIVRE ao mesmo tempo e as duas reservariam (double booking).
+        List<Integer> ocupados = assentos.stream()
+                .filter(a -> a.estado() != EstadoAssento.LIVRE)
+                .map(Assento::numero)
+                .toList();
+        if (!ocupados.isEmpty()) {
+            return ResultadoReserva.falha(ocupados);
+        }
+        if (config.modo() == Config.Modo.SEM_SINCRONIZACAO) {
+            // Alarga a janela entre "verificar" e "marcar": outras threads também veem LIVRE
+            // e reservam o mesmo assento. É o double booking da demonstração.
+            dormir(1);
+        }
+        Reserva reserva = new Reserva(idSessao, assentos.stream().map(Assento::numero).toList());
+        for (Assento a : assentos) {
+            a.mudar(EstadoAssento.RESERVADO, reserva.id());
+        }
+        reservas.put(reserva.id(), reserva);
+        return ResultadoReserva.ok(reserva);
+    }
+
+    /** Quantas reservas estão em andamento há mais tempo que o limite (sinal de deadlock). */
+    public long reservasPresas(Duration limite) {
+        long agora = System.nanoTime();
+        return emAndamento.values().stream().filter(inicio -> agora - inicio > limite.toNanos()).count();
     }
 
     /** Cancela uma reserva ATIVA: os assentos voltam a LIVRE. Devolve false se não havia o que cancelar. */

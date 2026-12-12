@@ -4,7 +4,9 @@ import static br.ufpb.lugarmarcado.Concorrencia.emParalelo;
 import static org.junit.jupiter.api.Assertions.*;
 
 import br.ufpb.lugarmarcado.dominio.Sessao;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -21,5 +23,28 @@ class ModosDemonstracaoTest {
         GerenciadorAssentos g = gerenciador("sem-sync");
         emParalelo(500, i -> g.reservar(1, List.of(7)));
         assertTrue(g.auditar(1).duplicados() > 0, "esperava double booking no modo sem sincronização");
+    }
+
+    @Test
+    @Timeout(10)
+    void modoSeguroNaoTemReservasPresas() throws InterruptedException {
+        GerenciadorAssentos g = gerenciador("seguro");
+        emParalelo(2, i -> g.reservar(1, i == 0 ? List.of(5, 6) : List.of(6, 5)));
+        assertEquals(0, g.reservasPresas(Duration.ZERO));
+    }
+
+    @Test
+    @Timeout(10)
+    void vigiaAcusaReservaPresaEsperandoTrava() throws InterruptedException {
+        GerenciadorAssentos g = gerenciador("seguro");
+        ReentrantLock trava = g.sessao(1).assento(5).trava();
+        trava.lock(); // o teste segura o assento 5: quem tentar reservá-lo fica preso esperando
+        try {
+            Thread.ofPlatform().daemon(true).start(() -> g.reservar(1, List.of(5)));
+            Thread.sleep(300);
+            assertEquals(1, g.reservasPresas(Duration.ofMillis(200)));
+        } finally {
+            trava.unlock();
+        }
     }
 }
