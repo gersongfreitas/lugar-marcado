@@ -3,10 +3,12 @@ package br.ufpb.lugarmarcado.servidor.rede;
 import br.ufpb.lugarmarcado.dominio.Sessao;
 import br.ufpb.lugarmarcado.servidor.Config;
 import br.ufpb.lugarmarcado.servidor.GerenciadorAssentos;
+import br.ufpb.lugarmarcado.servidor.Painel;
 import br.ufpb.lugarmarcado.servidor.notificacao.NotificadorUdp;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -15,6 +17,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * devolve um socket de CONEXÃO, entregue a um Atendente executado pela EstrategiaAtendimento escolhida.
  */
 public class ServidorReservas {
+
+    static final int BACKLOG = 1000;
 
     private final Config config;
     private final GerenciadorAssentos gerenciador;
@@ -46,7 +50,9 @@ public class ServidorReservas {
 
     /** Abre o socket de acesso e começa a aceitar conexões. Devolve a porta (útil com --porta=0). */
     public int iniciar() throws IOException {
-        socketAcesso = new ServerSocket(config.porta());
+        // Backlog: conexões que o sistema operacional já aceitou e que esperam o accept(). O padrão (50)
+        // recusaria clientes quando o servidor está ocupado (ex.: modelo iterativo sob carga).
+        socketAcesso = new ServerSocket(config.porta(), BACKLOG);
         // Thread de plataforma dedicada ao accept(). No modelo iterativo, é ela mesma que atende cada cliente.
         aceitador = Thread.ofPlatform().name("lugar-aceitador").start(this::aceitar);
         return socketAcesso.getLocalPort();
@@ -76,15 +82,28 @@ public class ServidorReservas {
         }
     }
 
-    /** Para de aceitar, fecha as conexões e espera as threads de atendimento terminarem. */
+    /**
+     * Encerramento gracioso, nesta ordem:
+     * 1. fecha o socket de acesso: o accept() sai com exceção e ninguém novo entra;
+     * 2. fecha os sockets de conexão: quem está bloqueado em readUTF sai com exceção;
+     * 3. espera o aceitador terminar (no modelo iterativo, ele estava atendendo alguém);
+     * 4. encerra a estratégia: shutdown/awaitTermination ou interrupt/join nas threads de conexão
+     *    (interrupt acorda quem está parado num ESPERAR);
+     * 5. desliga o agendador de expiração e, por último, o notificador (pílula de veneno),
+     *    para que os eventos dos passos anteriores ainda sejam enviados.
+     * Uma venda confirmada já está na memória do gerenciador: fechar o socket só impede a resposta.
+     */
     public void encerrar() throws InterruptedException {
         try {
-            socketAcesso.close(); // o accept() do aceitador sai com exceção
+            socketAcesso.close();
         } catch (IOException e) {
             // já estava fechado
         }
+        // Repete até o aceitador terminar: uma conexão aceita no instante do fechamento também é fechada.
+        do {
+            fecharConexoes();
+        } while (!aceitador.join(Duration.ofMillis(100)));
         fecharConexoes();
-        aceitador.join();
         estrategia.encerrar();
         gerenciador.encerrar();
         notificador.encerrar();
@@ -103,8 +122,23 @@ public class ServidorReservas {
     public static void main(String[] args) throws IOException {
         Config config = Config.de(args);
         ServidorReservas servidor = new ServidorReservas(config);
+        Painel painel = new Painel(servidor.gerenciador(), servidor::conexoesAtivas);
+
+        // Ctrl+C dispara os shutdown hooks: o encerramento gracioso roda nesta thread antes de a JVM sair.
+        Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().name("lugar-encerramento").unstarted(() -> {
+            System.out.println("Encerrando...");
+            try {
+                painel.encerrar();
+                servidor.encerrar();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            System.out.printf("Servidor encerrado. Vendas confirmadas: %d%n", servidor.gerenciador().vendas());
+        }));
+
         int porta = servidor.iniciar();
-        System.out.printf("Lugar Marcado no ar na porta %d (modelo %s, modo %s)%n",
+        painel.iniciar();
+        System.out.printf("Lugar Marcado no ar na porta %d (modelo %s, modo %s). Ctrl+C encerra.%n",
                 porta, config.modelo(), config.modo());
     }
 }
