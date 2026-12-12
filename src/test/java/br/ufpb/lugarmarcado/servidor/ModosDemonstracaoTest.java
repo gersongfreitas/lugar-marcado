@@ -27,6 +27,28 @@ class ModosDemonstracaoTest {
 
     @Test
     @Timeout(10)
+    void ordemLivreProvocaDeadlockEOVigiaAcusa() throws InterruptedException {
+        GerenciadorAssentos g = gerenciador("ordem-livre");
+        List<List<Integer>> pedidos = List.of(List.of(5, 6), List.of(6, 5));
+        for (List<Integer> pedido : pedidos) {
+            // Daemon: as duas threads ficam travadas para sempre; daemon não impede a JVM dos testes de terminar.
+            Thread t = new Thread(() -> {
+                for (int i = 0; i < 1000; i++) {
+                    ResultadoReserva r = g.reservar(1, pedido);
+                    if (r.sucesso()) {
+                        g.cancelar(r.reserva().id());
+                    }
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        Thread.sleep(2000);
+        assertTrue(g.reservasPresas(Duration.ofSeconds(1)) > 0, "esperava deadlock no modo ordem livre");
+    }
+
+    @Test
+    @Timeout(10)
     void modoSeguroNaoTemReservasPresas() throws InterruptedException {
         GerenciadorAssentos g = gerenciador("seguro");
         emParalelo(2, i -> g.reservar(1, i == 0 ? List.of(5, 6) : List.of(6, 5)));

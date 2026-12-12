@@ -61,17 +61,27 @@ public class GerenciadorAssentos {
         if (numeros.isEmpty()) {
             throw new IllegalArgumentException("nenhum assento pedido");
         }
-        // Ordem crescente e sem repetidos: todas as threads travam na mesma ordem,
-        // então nunca há espera circular (A segura 5 e quer 6 enquanto B segura 6 e quer 5).
         List<Assento> assentos = numeros.stream().distinct().sorted().map(sessao::assento).toList();
-        // Modo de demonstração: sem nenhuma trava, a região crítica fica desprotegida.
-        List<Assento> travas = config.modo() == Config.Modo.SEM_SINCRONIZACAO ? List.of() : assentos;
+        List<Assento> travas = switch (config.modo()) {
+            // Ordem crescente: todas as threads travam na mesma ordem, então nunca há espera circular
+            // (A segura 5 e quer 6 enquanto B segura 6 e quer 5). Isso elimina o deadlock.
+            case SEGURO -> assentos;
+            // Demonstração: trava na ordem do cliente. "5,6" e "6,5" ao mesmo tempo = deadlock.
+            case ORDEM_LIVRE -> numeros.stream().distinct().map(sessao::assento).toList();
+            // Demonstração: nenhuma trava, a região crítica fica desprotegida.
+            case SEM_SINCRONIZACAO -> List.of();
+        };
 
         // Vigia: registra quando esta thread começou a reservar. Se ela ficar presa num deadlock,
         // o registro envelhece e reservasPresas() acusa. ConcurrentHashMap: muitas threads ao mesmo tempo.
         emAndamento.put(Thread.currentThread(), System.nanoTime());
         try {
-            travar(travas);
+            for (Assento a : travas) {
+                if (config.modo() == Config.Modo.ORDEM_LIVRE && a != travas.get(0)) {
+                    dormir(50); // alarga a janela para as duas threads pegarem a primeira trava
+                }
+                a.trava().lock();
+            }
             return reservarComTravas(idSessao, assentos);
         } finally {
             // finally: as travas são soltas mesmo se algo lançar exceção, senão os assentos ficariam presos.
