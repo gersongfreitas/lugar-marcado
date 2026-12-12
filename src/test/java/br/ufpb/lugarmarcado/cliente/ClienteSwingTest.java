@@ -22,4 +22,11 @@ class ClienteSwingTest {
         assertEquals(42, ClienteSwing.idReserva("OK 42"));
         assertEquals(7, ClienteSwing.idReserva("OK 7 15")); // resposta do ESPERAR: id e assento
     }
+
+    @Test
+    void interpretaANotificacaoUdp() {
+        assertEquals(new ClienteSwing.Mudanca(1, 7, 'R'), ClienteSwing.Mudanca.de("ASSENTO 1 7 RESERVADO"));
+        assertEquals(new ClienteSwing.Mudanca(2, 200, 'L'), ClienteSwing.Mudanca.de("ASSENTO 2 200 LIVRE"));
+        assertThrows(IllegalArgumentException.class, () -> ClienteSwing.Mudanca.de("OI"));
+    }
 }

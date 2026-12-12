@@ -45,6 +45,18 @@ public class ClienteSwing {
         return selecionado ? new Aparencia("[" + base.rotulo() + "]", base.cor().darker()) : base;
     }
 
+    /** Uma notificação UDP "ASSENTO <sessao> <numero> <ESTADO>" já interpretada. */
+    record Mudanca(int sessao, int numero, char letra) {
+
+        static Mudanca de(String linha) {
+            String[] p = linha.trim().split(" ");
+            if (p.length != 4 || !p[0].equals("ASSENTO")) {
+                throw new IllegalArgumentException("notificação inválida: " + linha);
+            }
+            return new Mudanca(Integer.parseInt(p[1]), Integer.parseInt(p[2]), p[3].charAt(0));
+        }
+    }
+
     /** Id da reserva numa resposta "OK <id> ...". */
     static long idReserva(String respostaOk) {
         return Long.parseLong(respostaOk.split(" ")[1]);
@@ -55,6 +67,7 @@ public class ClienteSwing {
     private final int sessao;
     private final int prazoSegundos;
     private final ConexaoServidor conexao;
+    private final OuvinteUdp ouvinte;
 
     // Rede fora da EDT. UMA thread (virtual) para a conexão principal: ConexaoServidor não é thread-safe,
     // então os pedidos precisam sair um de cada vez, na ordem em que o usuário clicou.
@@ -83,6 +96,9 @@ public class ClienteSwing {
         this.sessao = sessao;
         this.prazoSegundos = prazoSegundos;
         this.conexao = new ConexaoServidor(host, porta);
+        // O ouvinte recebe na thread DELE; a tela só pode ser alterada na EDT, então cada
+        // notificação é entregue à EDT com invokeLater.
+        this.ouvinte = new OuvinteUdp(linha -> SwingUtilities.invokeLater(() -> aplicar(linha)));
     }
 
     /** Monta a janela. Chamado na EDT. */
@@ -113,7 +129,23 @@ public class ClienteSwing {
         janela.add(rodape, BorderLayout.SOUTH);
         janela.setSize(1100, 600);
         janela.setVisible(true);
+        naRede(() -> conexao.inscrever(ouvinte.porta()), resposta -> {});
         naRede(() -> conexao.mapa(sessao), this::desenhar);
+    }
+
+    /** Aplica uma mudança vinda por UDP: repinta só aquele assento. Na EDT. */
+    private void aplicar(String linha) {
+        Mudanca m;
+        try {
+            m = Mudanca.de(linha);
+        } catch (IllegalArgumentException e) {
+            return; // datagrama estranho: ignora
+        }
+        if (m.sessao() != sessao || m.numero() > botoes.length) {
+            return; // outra sessão, ou o mapa ainda não chegou
+        }
+        estados = estados.substring(0, m.numero() - 1) + m.letra() + estados.substring(m.numero());
+        pintar(m.numero());
     }
 
     /**
@@ -294,6 +326,7 @@ public class ClienteSwing {
 
     private void fechar() {
         contagem.stop();
+        ouvinte.close();
         rede.execute(() -> {
             try {
                 conexao.sair();
