@@ -16,4 +16,10 @@ class ClienteSwingTest {
         assertEquals("[L]", ClienteSwing.aparencia('L', false, true).rotulo());
         assertNotEquals(ClienteSwing.aparencia('L', false, false).cor(), ClienteSwing.aparencia('V', false, false).cor());
     }
+
+    @Test
+    void idDaReservaNaRespostaOk() {
+        assertEquals(42, ClienteSwing.idReserva("OK 42"));
+        assertEquals(7, ClienteSwing.idReserva("OK 7 15")); // resposta do ESPERAR: id e assento
+    }
 }

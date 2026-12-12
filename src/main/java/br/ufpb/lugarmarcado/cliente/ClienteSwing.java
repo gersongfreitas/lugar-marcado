@@ -5,6 +5,7 @@ import java.awt.Color;
 import java.awt.GridLayout;
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -17,6 +18,7 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.WindowConstants;
 
 /**
@@ -43,8 +45,16 @@ public class ClienteSwing {
         return selecionado ? new Aparencia("[" + base.rotulo() + "]", base.cor().darker()) : base;
     }
 
-    private final ConexaoServidor conexao;
+    /** Id da reserva numa resposta "OK <id> ...". */
+    static long idReserva(String respostaOk) {
+        return Long.parseLong(respostaOk.split(" ")[1]);
+    }
+
+    private final String host;
+    private final int porta;
     private final int sessao;
+    private final int prazoSegundos;
+    private final ConexaoServidor conexao;
 
     // Rede fora da EDT. UMA thread (virtual) para a conexão principal: ConexaoServidor não é thread-safe,
     // então os pedidos precisam sair um de cada vez, na ordem em que o usuário clicou.
@@ -55,14 +65,24 @@ public class ClienteSwing {
     private final Set<Integer> selecionados = new HashSet<>();
     private final Set<Integer> meus = new HashSet<>();
     private JButton[] botoes = new JButton[0];
+    private long reservaAtual; // 0 = nenhuma reserva aguardando confirmação
+    private List<Integer> assentosDaReserva = List.of();
+    private int segundosRestantes;
+
+    // javax.swing.Timer dispara na própria EDT (diferente de java.util.Timer), então pode mexer na tela.
+    private final Timer contagem = new Timer(1000, e -> contarUmSegundo());
 
     private final JFrame janela = new JFrame();
     private final JPanel grade = new JPanel(new GridLayout(0, COLUNAS, 2, 2));
     private final JLabel status = new JLabel(" ");
+    private final JLabel prazo = new JLabel(" ");
 
-    public ClienteSwing(ConexaoServidor conexao, int sessao) {
-        this.conexao = conexao;
+    public ClienteSwing(String host, int porta, int sessao, int prazoSegundos) throws IOException {
+        this.host = host;
+        this.porta = porta;
         this.sessao = sessao;
+        this.prazoSegundos = prazoSegundos;
+        this.conexao = new ConexaoServidor(host, porta);
     }
 
     /** Monta a janela. Chamado na EDT. */
@@ -80,7 +100,17 @@ public class ClienteSwing {
         legenda.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
         janela.add(legenda, BorderLayout.NORTH);
         janela.add(grade, BorderLayout.CENTER);
-        janela.add(status, BorderLayout.SOUTH);
+
+        JPanel acoes = new JPanel();
+        acoes.add(botao("Reservar", this::reservar));
+        acoes.add(botao("Confirmar", this::confirmar));
+        acoes.add(botao("Cancelar", this::cancelar));
+        acoes.add(botao("Entrar na fila", this::entrarNaFila));
+        acoes.add(prazo);
+        JPanel rodape = new JPanel(new BorderLayout());
+        rodape.add(acoes, BorderLayout.NORTH);
+        rodape.add(status, BorderLayout.SOUTH);
+        janela.add(rodape, BorderLayout.SOUTH);
         janela.setSize(1100, 600);
         janela.setVisible(true);
         naRede(() -> conexao.mapa(sessao), this::desenhar);
@@ -101,23 +131,37 @@ public class ClienteSwing {
         });
     }
 
-    /** Recria a grade com o mapa recebido. Na EDT. */
+    private static JButton botao(String texto, Runnable acao) {
+        JButton b = new JButton(texto);
+        b.addActionListener(e -> acao.run());
+        return b;
+    }
+
+    /** Pede o mapa de novo e redesenha. */
+    private void recarregar() {
+        naRede(() -> conexao.mapa(sessao), this::desenhar);
+    }
+
+    /** Desenha o mapa recebido (cria os botões na primeira vez). Na EDT. */
     private void desenhar(String mapa) {
         estados = mapa;
-        grade.removeAll();
-        botoes = new JButton[mapa.length()];
-        for (int i = 0; i < mapa.length(); i++) {
-            int numero = i + 1;
-            JButton b = new JButton();
-            b.setOpaque(true);
-            b.setBorderPainted(false);
-            b.addActionListener(e -> alternarSelecao(numero));
-            botoes[i] = b;
-            grade.add(b);
+        if (botoes.length != mapa.length()) {
+            grade.removeAll();
+            botoes = new JButton[mapa.length()];
+            for (int i = 0; i < mapa.length(); i++) {
+                int numero = i + 1;
+                JButton b = new JButton();
+                b.setOpaque(true);
+                b.setBorderPainted(false);
+                b.addActionListener(e -> alternarSelecao(numero));
+                botoes[i] = b;
+                grade.add(b);
+            }
+            grade.revalidate();
+        }
+        for (int numero = 1; numero <= mapa.length(); numero++) {
             pintar(numero);
         }
-        grade.revalidate();
-        grade.repaint();
     }
 
     private void pintar(int numero) {
@@ -136,7 +180,120 @@ public class ClienteSwing {
         status.setText("Selecionados: " + selecionados);
     }
 
+    private void reservar() {
+        if (reservaAtual != 0) {
+            status.setText("Confirme ou cancele a reserva atual primeiro.");
+            return;
+        }
+        if (selecionados.isEmpty()) {
+            status.setText("Clique nos assentos que quer reservar.");
+            return;
+        }
+        List<Integer> pedido = selecionados.stream().sorted().toList();
+        naRede(() -> conexao.reservar(sessao, pedido), resposta -> {
+            selecionados.clear();
+            if (resposta.startsWith("OK ")) {
+                assumirReserva(idReserva(resposta), pedido);
+            } else {
+                status.setText("Não deu: " + resposta + " (alguém pegou antes)");
+            }
+            recarregar();
+        });
+    }
+
+    private void confirmar() {
+        if (reservaAtual == 0) {
+            status.setText("Nenhuma reserva para confirmar.");
+            return;
+        }
+        long id = reservaAtual;
+        naRede(() -> conexao.confirmar(id), resposta -> {
+            boolean vendido = resposta.equals("VENDIDO");
+            status.setText(vendido ? "Compra confirmada: assentos " + assentosDaReserva : "A reserva expirou.");
+            encerrarReserva(vendido);
+            recarregar();
+        });
+    }
+
+    private void cancelar() {
+        if (reservaAtual == 0) {
+            status.setText("Nenhuma reserva para cancelar.");
+            return;
+        }
+        long id = reservaAtual;
+        naRede(() -> conexao.cancelar(id), resposta -> {
+            status.setText(resposta.equals("CANCELADA") ? "Reserva cancelada." : "A reserva já tinha expirado.");
+            encerrarReserva(false);
+            recarregar();
+        });
+    }
+
+    /**
+     * ESPERAR bloqueia por até 60 s, então usa uma conexão PRÓPRIA numa thread virtual separada:
+     * na conexão principal, ele travaria todos os outros pedidos da janela atrás dele.
+     */
+    private void entrarNaFila() {
+        if (reservaAtual != 0) {
+            status.setText("Confirme ou cancele a reserva atual primeiro.");
+            return;
+        }
+        status.setText("Na fila da sessão " + sessao + "...");
+        Thread.ofVirtual().start(() -> {
+            String resposta;
+            try (ConexaoServidor fila = new ConexaoServidor(host, porta)) {
+                resposta = fila.esperar(sessao);
+                fila.enviar("SAIR");
+            } catch (IOException e) {
+                resposta = "ERRO " + e.getMessage();
+            }
+            String r = resposta;
+            SwingUtilities.invokeLater(() -> {
+                if (r.startsWith("OK ")) {
+                    int assento = Integer.parseInt(r.split(" ")[2]);
+                    assumirReserva(idReserva(r), List.of(assento));
+                    status.setText("Sua vez na fila: assento " + assento + ". Confirme!");
+                    recarregar();
+                } else {
+                    status.setText(r.equals("TIMEOUT") ? "Ninguém liberou assento a tempo." : r);
+                }
+            });
+        });
+    }
+
+    private void assumirReserva(long id, List<Integer> assentos) {
+        reservaAtual = id;
+        assentosDaReserva = assentos;
+        meus.addAll(assentos);
+        segundosRestantes = prazoSegundos;
+        prazo.setText("Confirme em " + segundosRestantes + " s");
+        contagem.restart();
+        status.setText("Reserva " + id + " feita: assentos " + assentos);
+    }
+
+    /** Fim da reserva atual. Se foi vendida, os assentos continuam marcados como seus. */
+    private void encerrarReserva(boolean vendido) {
+        contagem.stop();
+        prazo.setText(" ");
+        if (!vendido) {
+            meus.removeAll(assentosDaReserva);
+        }
+        reservaAtual = 0;
+        assentosDaReserva = List.of();
+    }
+
+    private void contarUmSegundo() {
+        segundosRestantes--;
+        if (segundosRestantes > 0) {
+            prazo.setText("Confirme em " + segundosRestantes + " s");
+            return;
+        }
+        status.setText("O prazo acabou: a reserva expirou.");
+        encerrarReserva(false);
+        recarregar();
+    }
+
     private void fechar() {
+        contagem.stop();
         rede.execute(() -> {
             try {
                 conexao.sair();
@@ -152,7 +309,8 @@ public class ClienteSwing {
         String host = a.getOrDefault("host", "localhost");
         int porta = Integer.parseInt(a.getOrDefault("porta", "5000"));
         int sessao = Integer.parseInt(a.getOrDefault("sessao", "1"));
-        ClienteSwing cliente = new ClienteSwing(new ConexaoServidor(host, porta), sessao);
+        int prazo = Integer.parseInt(a.getOrDefault("ttl", "60")); // o mesmo --ttl do servidor
+        ClienteSwing cliente = new ClienteSwing(host, porta, sessao, prazo);
         SwingUtilities.invokeLater(cliente::mostrar); // a janela nasce na EDT
     }
 }
