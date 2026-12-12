@@ -34,12 +34,16 @@ public class ConexaoServidor implements AutoCloseable {
         return enviar("LISTAR");
     }
 
-    /** Só as letras do mapa (ex.: "LLRV..."), sem o cabeçalho "MAPA <sessao>". */
+    /**
+     * Só as letras do mapa (ex.: "LLRV..."), sem o cabeçalho "MAPA <sessao>".
+     * Se o servidor recusar (ex.: sessão inexistente), lança IllegalArgumentException com o ERRO:
+     * o pedido foi inválido, mas a conexão continua boa (IOException ficaria para falha de rede).
+     */
     public String mapa(int sessao) throws IOException {
         String resposta = enviar("MAPA " + sessao);
         String[] partes = resposta.split(" ");
         if (!partes[0].equals("MAPA")) {
-            throw new IOException(resposta);
+            throw new IllegalArgumentException(resposta);
         }
         return partes[2];
     }

@@ -71,6 +71,8 @@ public class ClienteConsole {
                     }
                 } catch (NumberFormatException e) {
                     System.out.println("Número inválido: " + e.getMessage());
+                } catch (IllegalArgumentException e) {
+                    System.out.println(e.getMessage()); // ERRO do servidor: a conexão continua valendo
                 }
             }
         }

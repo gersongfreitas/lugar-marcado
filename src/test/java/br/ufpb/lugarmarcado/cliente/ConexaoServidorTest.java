@@ -40,4 +40,14 @@ class ConexaoServidorTest {
             ana.sair();
         }
     }
+
+    @Test
+    @Timeout(10)
+    void erroDoServidorNoMapaNaoDerrubaAConexao() throws Exception {
+        try (ConexaoServidor conexao = new ConexaoServidor("localhost", porta)) {
+            IllegalArgumentException erro = assertThrows(IllegalArgumentException.class, () -> conexao.mapa(9));
+            assertTrue(erro.getMessage().startsWith("ERRO"));
+            assertEquals(200, conexao.mapa(2).length()); // a mesma conexão segue funcionando
+        }
+    }
 }
