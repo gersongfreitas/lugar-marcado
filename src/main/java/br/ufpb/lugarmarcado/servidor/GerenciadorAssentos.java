@@ -4,6 +4,7 @@ import br.ufpb.lugarmarcado.dominio.Assento;
 import br.ufpb.lugarmarcado.dominio.EstadoAssento;
 import br.ufpb.lugarmarcado.dominio.Reserva;
 import br.ufpb.lugarmarcado.dominio.Sessao;
+import br.ufpb.lugarmarcado.servidor.notificacao.Evento;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
@@ -14,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -39,12 +41,28 @@ public class GerenciadorAssentos {
     // Uma fila de espera por sessão. O mapa é fixo; cada fila é thread-safe.
     private final Map<Integer, FilaEspera> filas;
 
+    // Quem quer saber das mudanças de assento (o NotificadorUdp). volatile: definido uma vez,
+    // na subida do servidor, e lido por todas as threads de atendimento.
+    private volatile Consumer<Evento> aoMudarAssento = evento -> {};
+
     public GerenciadorAssentos(Config config, Sessao... sessoes) {
         this.config = config;
         this.sessoes = Arrays.stream(sessoes)
                 .collect(Collectors.toUnmodifiableMap(Sessao::id, Function.identity()));
         this.filas = Arrays.stream(sessoes)
                 .collect(Collectors.toUnmodifiableMap(Sessao::id, s -> new FilaEspera()));
+    }
+
+    /**
+     * Registra quem recebe as mudanças de assento. É chamado COM a trava do assento, então
+     * precisa ser rápido e sem I/O: o NotificadorUdp só enfileira.
+     */
+    public void aoMudarAssento(Consumer<Evento> ouvinte) {
+        this.aoMudarAssento = ouvinte;
+    }
+
+    private void avisar(int idSessao, Assento a) {
+        aoMudarAssento.accept(new Evento(idSessao, a.numero(), a.estado()));
     }
 
     public Collection<Sessao> sessoes() {
@@ -120,6 +138,7 @@ public class GerenciadorAssentos {
         Reserva reserva = new Reserva(idSessao, assentos.stream().map(Assento::numero).toList());
         for (Assento a : assentos) {
             a.mudar(EstadoAssento.RESERVADO, reserva.id());
+            avisar(idSessao, a);
         }
         registrar(reserva);
         return ResultadoReserva.ok(reserva);
@@ -201,6 +220,7 @@ public class GerenciadorAssentos {
             reserva.mudar(Reserva.Estado.CONFIRMADA);
             for (Assento a : assentos) {
                 a.mudar(EstadoAssento.VENDIDO, reserva.id());
+                avisar(reserva.sessao(), a);
             }
             reserva.cancelarExpiracao();
             return true;
@@ -260,6 +280,7 @@ public class GerenciadorAssentos {
             // Registra ANTES de entregar: quem recebe pode confirmar na hora e precisa achar a reserva.
             registrar(nova);
             if (espera.complete(nova)) {
+                avisar(idSessao, assento);
                 return;
             }
             // O cliente desistiu entre proximo() e complete(): desfaz e tenta o próximo da fila.
@@ -267,6 +288,7 @@ public class GerenciadorAssentos {
             reservas.remove(nova.id());
         }
         assento.mudar(EstadoAssento.LIVRE, 0);
+        avisar(idSessao, assento);
     }
 
     /** Desliga o agendador de expiração. */

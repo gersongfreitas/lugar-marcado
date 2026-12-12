@@ -22,7 +22,7 @@ class AtendenteTest {
         try (ServerSocket acesso = new ServerSocket(0);
              Socket cliente = new Socket("localhost", acesso.getLocalPort())) {
             Socket conexao = acesso.accept();
-            Thread.ofPlatform().start(new Atendente(conexao, new Protocolo(g, true)));
+            Thread.ofPlatform().start(new Atendente(conexao, new Protocolo(g, null, conexao.getInetAddress(), true)));
 
             DataOutputStream saida = new DataOutputStream(cliente.getOutputStream());
             DataInputStream entrada = new DataInputStream(cliente.getInputStream());

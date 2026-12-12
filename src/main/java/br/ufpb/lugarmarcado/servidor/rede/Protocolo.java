@@ -6,6 +6,9 @@ import br.ufpb.lugarmarcado.dominio.Sessao;
 import br.ufpb.lugarmarcado.servidor.Auditoria;
 import br.ufpb.lugarmarcado.servidor.GerenciadorAssentos;
 import br.ufpb.lugarmarcado.servidor.ResultadoReserva;
+import br.ufpb.lugarmarcado.servidor.notificacao.NotificadorUdp;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -21,11 +24,16 @@ public class Protocolo {
     static final Duration ESPERA_PADRAO = Duration.ofSeconds(60);
 
     private final GerenciadorAssentos gerenciador;
+    private final NotificadorUdp notificador;
+    private final InetAddress enderecoCliente;
     private final boolean esperaPermitida;
 
     /** esperaPermitida = false no modelo iterativo: um ESPERAR bloquearia o servidor inteiro. */
-    public Protocolo(GerenciadorAssentos gerenciador, boolean esperaPermitida) {
+    public Protocolo(GerenciadorAssentos gerenciador, NotificadorUdp notificador, InetAddress enderecoCliente,
+            boolean esperaPermitida) {
         this.gerenciador = gerenciador;
+        this.notificador = notificador;
+        this.enderecoCliente = enderecoCliente;
         this.esperaPermitida = esperaPermitida;
     }
 
@@ -39,6 +47,7 @@ public class Protocolo {
                 case "CONFIRMAR" -> gerenciador.confirmar(longo(partes, 1)) ? "VENDIDO" : "EXPIRADA";
                 case "CANCELAR" -> gerenciador.cancelar(longo(partes, 1)) ? "CANCELADA" : "INEXISTENTE";
                 case "ESPERAR" -> esperar(partes);
+                case "INSCREVER" -> inscrever(inteiro(partes, 1));
                 case "AUDITAR" -> auditar(inteiro(partes, 1));
                 case "SAIR" -> "TCHAU";
                 default -> "ERRO comando desconhecido: " + partes[0];
@@ -80,6 +89,12 @@ public class Protocolo {
         Duration timeout = partes.length > 2 ? Duration.ofSeconds(longo(partes, 2)) : ESPERA_PADRAO;
         Reserva r = gerenciador.esperar(inteiro(partes, 1), timeout);
         return r == null ? "TIMEOUT" : "OK " + r.id() + " " + r.assentos().get(0);
+    }
+
+    /** O cliente recebe as mudanças por UDP no mesmo IP da conexão TCP, na porta que ele informou. */
+    private String inscrever(int portaUdp) {
+        notificador.inscrever(new InetSocketAddress(enderecoCliente, portaUdp));
+        return "INSCRITO";
     }
 
     private String auditar(int sessao) {

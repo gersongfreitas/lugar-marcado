@@ -3,6 +3,7 @@ package br.ufpb.lugarmarcado.servidor.rede;
 import br.ufpb.lugarmarcado.dominio.Sessao;
 import br.ufpb.lugarmarcado.servidor.Config;
 import br.ufpb.lugarmarcado.servidor.GerenciadorAssentos;
+import br.ufpb.lugarmarcado.servidor.notificacao.NotificadorUdp;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -18,6 +19,7 @@ public class ServidorReservas {
     private final Config config;
     private final GerenciadorAssentos gerenciador;
     private final EstrategiaAtendimento estrategia;
+    private final NotificadorUdp notificador;
 
     // Sockets de conexão abertos. O encerramento fecha todos para destravar quem está bloqueado em readUTF.
     // newKeySet (ConcurrentHashMap): o aceitador adiciona enquanto as threads de conexão removem.
@@ -26,10 +28,12 @@ public class ServidorReservas {
     private ServerSocket socketAcesso;
     private Thread aceitador;
 
-    public ServidorReservas(Config config) {
+    public ServidorReservas(Config config) throws IOException {
         this.config = config;
         this.gerenciador = new GerenciadorAssentos(config, new Sessao(1, "Matine", 200), new Sessao(2, "Noite", 200));
         this.estrategia = EstrategiaAtendimento.de(config);
+        this.notificador = new NotificadorUdp();
+        gerenciador.aoMudarAssento(notificador::publicar);
     }
 
     public GerenciadorAssentos gerenciador() {
@@ -54,7 +58,8 @@ public class ServidorReservas {
             try {
                 Socket conexao = socketAcesso.accept(); // bloqueia até um cliente conectar
                 conexoes.add(conexao);
-                Atendente atendente = new Atendente(conexao, new Protocolo(gerenciador, esperaPermitida));
+                Protocolo protocolo = new Protocolo(gerenciador, notificador, conexao.getInetAddress(), esperaPermitida);
+                Atendente atendente = new Atendente(conexao, protocolo);
                 estrategia.atender(() -> {
                     try {
                         atendente.run();
@@ -82,6 +87,7 @@ public class ServidorReservas {
         aceitador.join();
         estrategia.encerrar();
         gerenciador.encerrar();
+        notificador.encerrar();
     }
 
     private void fecharConexoes() {
