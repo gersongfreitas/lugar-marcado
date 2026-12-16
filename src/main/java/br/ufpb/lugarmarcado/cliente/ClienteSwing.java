@@ -22,25 +22,25 @@ import javax.swing.Timer;
 import javax.swing.WindowConstants;
 
 /**
- * Cliente gráfico: um botão por assento, colorido pelo estado.
+ * O cliente Swing oferece uma interface gráfica para consultar e reservar assentos.
+ * Cada assento é representado por um botão, cuja cor indica seu estado.
  *
- * Regra do Swing: a interface só pode ser lida e alterada pela Event Dispatch Thread (EDT).
- * Por isso os campos de estado abaixo são usados só na EDT, e toda chamada de rede roda fora dela
- * (senão a janela congelaria esperando o servidor) e devolve o resultado com invokeLater.
+ * A EDT (Event Dispatch Thread) é a thread responsável pelos eventos e pelas
+ * atualizações da interface gráfica. Para evitar que a janela fique congelada
+ * enquanto aguarda uma resposta do servidor, executamos os pedidos de rede em
+ * outra thread. Quando a resposta chega, utilizamos SwingUtilities.invokeLater
+ * para atualizar a interface na EDT de forma segura.
  */
-// APRESENTAÇÃO 3 — CLIENTE SWING (PARTE MAIS IMPORTANTE)
-// FALA: O Swing é uma biblioteca Java para criar interfaces gráficas.
-// Aqui temos botões que representam assentos. Se a rede bloquear a thread gráfica, a janela congela.
-// Por isso, separamos as tarefas de rede da EDT, a thread responsável pelos eventos e pela tela.
-// Para apresentar, procure primeiro o comentário APRESENTAÇÃO 3.1 abaixo.
 public class ClienteSwing {
 
     static final int COLUNAS = 20;
 
-    /** Texto e cor de um assento. O texto (letra) garante que a informação não depende só da cor. */
+    /** Guarda a cor e o texto de um assento, para que o estado não seja indicado apenas pela cor. */
     record Aparencia(String rotulo, Color cor) {}
 
-    // Define o texto e a cor do assento conforme seu estado e sua seleção.
+    // Aqui definimos a cor e o texto de cada botão de acordo com o estado do assento. Verde
+    // representa um assento livre, laranja um reservado, vermelho um vendido e azul um assento
+    // do próprio usuário.
     static Aparencia aparencia(char estado, boolean meu, boolean selecionado) {
         Aparencia base = meu ? new Aparencia("SEU", new Color(0x4A90E2))
                 : switch (estado) {
@@ -51,10 +51,11 @@ public class ClienteSwing {
         return selecionado ? new Aparencia("[" + base.rotulo() + "]", base.cor().darker()) : base;
     }
 
-    /** Uma notificação UDP "ASSENTO <sessao> <numero> <ESTADO>" já interpretada. */
+    /** Guarda as informações de uma notificação UDP: sessão, assento e novo estado. */
     record Mudanca(int sessao, int numero, char letra) {
 
-        // Interpreta uma notificação UDP: sessão, número do assento e estado.
+        // Este método interpreta a notificação UDP recebida do servidor, identificando a sessão,
+        // o número do assento e seu novo estado.
         static Mudanca de(String linha) {
             String[] p = linha.trim().split(" ");
             if (p.length != 4 || !p[0].equals("ASSENTO")) {
@@ -64,7 +65,7 @@ public class ClienteSwing {
         }
     }
 
-    /** Id da reserva numa resposta "OK <id> ...". */
+    /** Obtém o identificador da reserva a partir da resposta OK do servidor. */
     static long idReserva(String respostaOk) {
         return Long.parseLong(respostaOk.split(" ")[1]);
     }
@@ -76,18 +77,17 @@ public class ClienteSwing {
     private final ConexaoServidor conexao;
     private final OuvinteUdp ouvinte;
 
-    // Rede fora da EDT. UMA thread (virtual) para a conexão principal: ConexaoServidor não é thread-safe,
-    // então os pedidos precisam sair um de cada vez, na ordem em que o usuário clicou.
-    // APRESENTAÇÃO 3.1 — EXECUTORS E THREAD VIRTUAL
-    // FALA: Usamos um ExecutorService com uma única thread virtual para executar as operações de rede.
-    // Assim, os pedidos passam um de cada vez pela conexão principal e as respostas não se misturam.
-    // A thread de rede pode esperar uma resposta sem congelar a tela.
-    // Thread virtual: uma thread leve do Java, útil para operações com muita espera.
+    // A conexão principal não é thread-safe: se duas threads a utilizarem ao mesmo
+    // tempo, os pedidos e as respostas podem se misturar.
+    // Aqui utilizamos ExecutorService para executar as operações de rede em uma thread virtual
+    // separada. Utilizamos uma única thread para a conexão principal, para que os pedidos sejam
+    // executados um de cada vez e as respostas não sejam misturadas. Dessa forma, a interface
+    // continua funcionando mesmo quando a thread de rede está esperando uma resposta.
     private final ExecutorService rede = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
 
-    // Estado da tela: só a EDT lê e escreve, então não precisa de trava.
-    // FALA (se perguntarem): Estes dados da tela são usados somente na EDT.
-    // Por isso, não precisamos colocar travas nesses dados para a comunicação entre threads.
+    // Os dados da interface gráfica são acessados pela EDT, que é a thread responsável pelos
+    // eventos e pelas atualizações da tela. Como esses dados são usados apenas nessa thread, não
+    // precisamos utilizar travas para protegê-los entre threads.
     private String estados = "";
     private final Set<Integer> selecionados = new HashSet<>();
     private final Set<Integer> meus = new HashSet<>();
@@ -96,10 +96,9 @@ public class ClienteSwing {
     private List<Integer> assentosDaReserva = List.of();
     private int segundosRestantes;
 
-    // javax.swing.Timer dispara na própria EDT (diferente de java.util.Timer), então pode mexer na tela.
-    // APRESENTAÇÃO 3.2 — TIMER (pode explicar rapidamente ou deixar para o final)
-    // FALA: Este Timer chama o método contarUmSegundo a cada segundo.
-    // É um Timer do Swing: seu evento roda na EDT. A expiração real da reserva é controlada pelo servidor.
+    // Utilizamos um Timer do Swing para mostrar o tempo restante da reserva. A cada segundo, o
+    // método contarUmSegundo atualiza a contagem regressiva na EDT. A expiração real da reserva
+    // é controlada pelo servidor.
     private final Timer contagem = new Timer(1000, e -> contarUmSegundo());
 
     private final JFrame janela = new JFrame();
@@ -113,16 +112,13 @@ public class ClienteSwing {
         this.sessao = sessao;
         this.prazoSegundos = prazoSegundos;
         this.conexao = new ConexaoServidor(host, porta);
-        // O ouvinte recebe na thread DELE; a tela só pode ser alterada na EDT, então cada
-        // notificação é entregue à EDT com invokeLater.
-        // APRESENTAÇÃO 3.3 — NOTIFICAÇÕES UDP
-        // FALA: O ouvinte recebe notificações em outra thread. Usamos invokeLater para aplicar a mudança na EDT.
-        // Depois explicarei a criação da thread UDP no arquivo OuvinteUdp.java.
+        // Como o ouvinte UDP funciona em outra thread, utilizamos SwingUtilities.invokeLater
+        // para atualizar a interface gráfica na EDT de forma segura.
         this.ouvinte = new OuvinteUdp(linha -> SwingUtilities.invokeLater(() -> aplicar(linha)));
     }
 
-    /** Monta a janela. Chamado na EDT. */
-    // Monta a janela e associa cada botão à sua ação.
+    // Este método monta a janela do cliente gráfico e associa os botões às operações de
+    // reservar, confirmar, cancelar e entrar na fila.
     private void mostrar() {
         janela.setTitle("Lugar Marcado - sessão " + sessao);
         janela.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
@@ -150,65 +146,67 @@ public class ClienteSwing {
         janela.add(rodape, BorderLayout.SOUTH);
         janela.setSize(1100, 600);
         janela.setVisible(true);
-        // A inscrição avisa ao servidor em qual porta UDP o cliente escuta.
+        // Aqui informamos ao servidor a porta UDP utilizada pelo cliente para receber
+        // notificações.
         naRede(() -> conexao.inscrever(ouvinte.porta()), resposta -> {});
-        // Pede o mapa inicial via TCP; a resposta será desenhada na EDT.
+        // Depois, solicitamos o mapa inicial ao servidor, através do método naRede, e desenhamos
+        // o estado dos assentos na interface.
         naRede(() -> conexao.mapa(sessao), this::desenhar);
     }
 
-    /** Aplica uma mudança vinda por UDP: repinta só aquele assento. Na EDT. */
-    // Atualiza o estado de um assento quando chega uma notificação UDP válida para esta sessão.
+    // Quando recebemos uma notificação UDP, verificamos se ela pertence à sessão atual. Se for
+    // válida, atualizamos apenas o assento correspondente, sem precisar consultar todo o mapa
+    // novamente.
     private void aplicar(String linha) {
         Mudanca m;
         try {
             m = Mudanca.de(linha);
         } catch (IllegalArgumentException e) {
-            return; // datagrama estranho: ignora
+            return; // Ignora uma mensagem UDP inválida.
         }
         if (m.sessao() != sessao || m.numero() > botoes.length) {
-            return; // outra sessão, ou o mapa ainda não chegou
+            return; // Ignora mensagens de outra sessão ou recebidas antes do mapa.
         }
         estados = estados.substring(0, m.numero() - 1) + m.letra() + estados.substring(m.numero());
         pintar(m.numero());
     }
 
-    /**
-     * Roda o pedido na thread de rede e entrega a resposta na EDT (invokeLater), que é a única
-     * thread que pode mexer nos componentes.
-     */
-    // APRESENTAÇÃO 3.4 — MÉTODO naRede (PRINCIPAL TRECHO)
-    // FALA: Este método separa a comunicação com o servidor da interface gráfica.
-    // Recebe a operação de rede (Callable) e o que fazer com a resposta na tela (Consumer).
+    // Este método é responsável por separar a comunicação com o servidor da interface gráfica. O
+    // Callable representa a tarefa que vai consultar o servidor e o Consumer representa a ação
+    // que será realizada com a resposta na tela.
     private void naRede(Callable<String> pedido, Consumer<String> naTela) {
-        // FALA: O execute coloca o pedido na fila do executor, para rodar fora da EDT.
+        // O rede.execute executa o pedido em outra thread, sem bloquear a thread da interface
+        // gráfica.
         rede.execute(() -> {
             try {
-                // FALA: Aqui executamos o pedido de rede. A thread de rede espera a resposta do servidor.
+                // O pedido.call executa a operação de rede e espera a resposta do servidor.
                 String resposta = pedido.call();
-                // FALA: Quando chega a resposta, o invokeLater agenda a atualização na EDT.
-                // Assim, a janela continua respondendo aos cliques enquanto a rede trabalha.
+                // Quando recebemos a resposta, utilizamos SwingUtilities.invokeLater para
+                // atualizar a interface na thread correta, chamada EDT. Dessa forma, a janela
+                // não fica congelada enquanto espera o servidor.
                 SwingUtilities.invokeLater(() -> naTela.accept(resposta));
             } catch (Exception e) {
-                // Se ocorrer um erro, mostramos a mensagem na EDT também.
+                // Se ocorrer um erro de comunicação, utilizamos também invokeLater para mostrar
+                // a mensagem na interface gráfica.
                 SwingUtilities.invokeLater(() -> status.setText("Erro de comunicação: " + e.getMessage()));
             }
         });
     }
 
-    // Associa uma ação ao clique de um botão. Os eventos do Swing são processados na EDT.
+    // Aqui criamos um botão e associamos uma ação que é executada quando o usuário clica nele.
     private static JButton botao(String texto, Runnable acao) {
         JButton b = new JButton(texto);
         b.addActionListener(e -> acao.run());
         return b;
     }
 
-    /** Pede o mapa de novo e redesenha. */
+    /** Solicita novamente o mapa dos assentos ao servidor e atualiza a interface gráfica. */
     private void recarregar() {
         naRede(() -> conexao.mapa(sessao), this::desenhar);
     }
 
-    /** Desenha o mapa recebido (cria os botões na primeira vez). Na EDT. */
-    // Cria um botão por assento quando necessário e pinta cada um com o estado recebido.
+    // Este método recebe o mapa de assentos, cria os botões quando necessário e atualiza sua
+    // aparência de acordo com os estados recebidos do servidor.
     private void desenhar(String mapa) {
         estados = mapa;
         if (botoes.length != mapa.length()) {
@@ -230,7 +228,7 @@ public class ClienteSwing {
         }
     }
 
-    // Atualiza o texto, a cor e a descrição de um botão de assento.
+    // Atualizamos o texto e a cor do botão que representa um assento específico.
     private void pintar(int numero) {
         Aparencia a = aparencia(estados.charAt(numero - 1), meus.contains(numero), selecionados.contains(numero));
         JButton b = botoes[numero - 1];
@@ -239,7 +237,8 @@ public class ClienteSwing {
         b.setToolTipText("Assento " + numero + ": " + a.rotulo());
     }
 
-    // Adiciona ou remove o assento da lista de selecionados ao clicar nele.
+    // Quando o usuário clica num assento, adicionamos ou retiramos esse assento da lista de
+    // selecionados e atualizamos sua aparência.
     private void alternarSelecao(int numero) {
         if (!selecionados.remove(numero)) {
             selecionados.add(numero);
@@ -248,8 +247,8 @@ public class ClienteSwing {
         status.setText("Selecionados: " + selecionados);
     }
 
-    // APRESENTAÇÃO 3.5 — EXEMPLO: RESERVAR
-    // FALA: Quando o usuário clica em Reservar, verificamos se já existe uma reserva e se selecionou assentos.
+    // Quando o usuário clica em reservar, verificamos se ele já possui uma reserva ativa e se
+    // selecionou algum assento.
     private void reservar() {
         if (reservaAtual != 0) {
             status.setText("Confirme ou cancele a reserva atual primeiro.");
@@ -259,23 +258,26 @@ public class ClienteSwing {
             status.setText("Clique nos assentos que quer reservar.");
             return;
         }
-        // Cria uma lista ordenada com os assentos selecionados, antes de ir para a thread de rede.
+        // Organizamos os assentos selecionados em uma lista ordenada, antes de enviar o pedido
+        // pela thread de rede.
         List<Integer> pedido = selecionados.stream().sorted().toList();
-        // FALA: O método naRede envia o pedido em outra thread. A resposta é tratada na EDT.
+        // Enviamos a solicitação de reserva ao servidor usando o método naRede. Assim, o usuário
+        // pode continuar interagindo com a janela enquanto aguarda a resposta.
         naRede(() -> conexao.reservar(sessao, pedido), resposta -> {
             selecionados.clear();
-            // Se o servidor responder OK, obtivemos a reserva. Caso contrário, mostramos a falha.
+            // Se a resposta começa com OK, a reserva foi realizada. Caso contrário, mostramos
+            // que não foi possível reservar. Depois, solicitamos novamente o mapa dos assentos.
             if (resposta.startsWith("OK ")) {
                 assumirReserva(idReserva(resposta), pedido);
             } else {
                 status.setText("Não deu: " + resposta + " (alguém pegou antes)");
             }
-            // Consulta o mapa novamente após a tentativa de reserva.
             recarregar();
         });
     }
 
-    // Confirma a compra pelo ID da reserva e atualiza a interface com a resposta.
+    // Este método envia o identificador da reserva ao servidor para confirmar a compra. A
+    // resposta é utilizada para atualizar o estado da reserva e o mapa.
     private void confirmar() {
         if (reservaAtual == 0) {
             status.setText("Nenhuma reserva para confirmar.");
@@ -290,7 +292,8 @@ public class ClienteSwing {
         });
     }
 
-    // Cancela a reserva pelo ID e atualiza o mapa.
+    // Este método envia o pedido de cancelamento ao servidor e depois atualiza a situação da
+    // reserva na interface gráfica.
     private void cancelar() {
         if (reservaAtual == 0) {
             status.setText("Nenhuma reserva para cancelar.");
@@ -304,33 +307,30 @@ public class ClienteSwing {
         });
     }
 
-    /**
-     * ESPERAR bloqueia por até 60 s, então usa uma conexão PRÓPRIA numa thread virtual separada:
-     * na conexão principal, ele travaria todos os outros pedidos da janela atrás dele.
-     */
-    // APRESENTAÇÃO 3.6 — FILA DE ESPERA
-    // FALA: A espera por um assento pode durar até 60 segundos.
-    // Se usássemos a mesma conexão, os próximos pedidos de rede ficariam esperando atrás dela.
+    // A fila de espera pode bloquear a comunicação por até 60 segundos. Por isso, utilizamos uma
+    // thread virtual separada e uma conexão independente com o servidor.
     private void entrarNaFila() {
         if (reservaAtual != 0) {
             status.setText("Confirme ou cancele a reserva atual primeiro.");
             return;
         }
         status.setText("Na fila da sessão " + sessao + "...");
-        // FALA: Criamos outra thread virtual para realizar a espera sem bloquear a janela.
+        // Aqui iniciamos uma nova thread virtual para aguardar um assento disponível.
         Thread.ofVirtual().start(() -> {
             String resposta;
-            // FALA: Criamos uma conexão TCP própria para a fila. Assim a conexão principal fica livre
-            // para executar outros pedidos enquanto esta espera.
+            // Criamos outra conexão TCP exclusivamente para a fila de espera. Assim, enquanto o
+            // cliente espera um assento, as outras operações da conexão principal continuam
+            // funcionando.
             try (ConexaoServidor fila = new ConexaoServidor(host, porta)) {
-                // A thread da fila fica esperando a resposta do servidor.
+                // A thread da fila espera a resposta do servidor, sem bloquear a interface.
                 resposta = fila.esperar(sessao);
                 fila.enviar("SAIR");
             } catch (IOException e) {
                 resposta = "ERRO " + e.getMessage();
             }
             String r = resposta;
-            // FALA: Depois da espera, voltamos à EDT para informar ao usuário o resultado.
+            // Quando a espera termina, utilizamos invokeLater para mostrar o resultado ao
+            // usuário na EDT.
             SwingUtilities.invokeLater(() -> {
                 if (r.startsWith("OK ")) {
                     int assento = Integer.parseInt(r.split(" ")[2]);
@@ -344,7 +344,8 @@ public class ClienteSwing {
         });
     }
 
-    // Guarda o ID da reserva, marca os assentos do usuário e inicia a contagem regressiva.
+    // Quando a reserva é realizada, guardamos seu identificador, marcamos os assentos como
+    // pertencentes ao usuário e iniciamos a contagem regressiva.
     private void assumirReserva(long id, List<Integer> assentos) {
         reservaAtual = id;
         assentosDaReserva = assentos;
@@ -355,7 +356,7 @@ public class ClienteSwing {
         status.setText("Reserva " + id + " feita: assentos " + assentos);
     }
 
-    /** Fim da reserva atual. Se foi vendida, os assentos continuam marcados como seus. */
+    /** Encerra a reserva atual e mantém os assentos marcados como seus se a compra foi confirmada. */
     private void encerrarReserva(boolean vendido) {
         contagem.stop();
         prazo.setText(" ");
@@ -366,7 +367,8 @@ public class ClienteSwing {
         assentosDaReserva = List.of();
     }
 
-    // Decrementa o tempo exibido. Quando chega a zero, encerra o estado local e consulta o servidor.
+    // A cada segundo, diminuímos o tempo restante da reserva. Quando chega a zero, encerramos a
+    // reserva na interface e consultamos novamente o servidor.
     private void contarUmSegundo() {
         segundosRestantes--;
         if (segundosRestantes > 0) {
@@ -378,7 +380,8 @@ public class ClienteSwing {
         recarregar();
     }
 
-    // Para o temporizador, fecha o ouvinte UDP, agenda a saída TCP e encerra o executor.
+    // Ao fechar a janela, paramos o Timer, fechamos o ouvinte UDP, encerramos a conexão TCP e
+    // desligamos o executor.
     private void fechar() {
         contagem.stop();
         ouvinte.close();
@@ -386,13 +389,14 @@ public class ClienteSwing {
             try {
                 conexao.sair();
             } catch (IOException e) {
-                // a conexão já caiu; nada a avisar
+                // A conexão já foi encerrada; não é necessário mostrar outro aviso.
             }
         });
         rede.shutdown();
     }
 
-    // Lê os argumentos, cria o cliente e agenda a montagem da janela na EDT.
+    // Aqui lemos os argumentos para criar o cliente, informando endereço, porta, sessão e prazo
+    // da reserva.
     public static void main(String[] args) throws IOException {
         Map<String, String> a = Argumentos.ler(args);
         String host = a.getOrDefault("host", "localhost");
@@ -400,9 +404,8 @@ public class ClienteSwing {
         int sessao = Integer.parseInt(a.getOrDefault("sessao", "1"));
         int prazo = Integer.parseInt(a.getOrDefault("ttl", "60")); // o mesmo --ttl do servidor
         ClienteSwing cliente = new ClienteSwing(host, porta, sessao, prazo);
-        // PRÓXIMO ARQUIVO: OuvinteUdp.java.
-        // Nota técnica: invokeLater agenda a montagem/exibição; a conexão inicial e a criação
-        // dos componentes no construtor ocorrem antes, na thread main, neste código original.
-        SwingUtilities.invokeLater(cliente::mostrar); // a janela nasce na EDT
+        // Utilizamos invokeLater para executar o método mostrar na EDT, responsável pela
+        // interface gráfica. A conexão inicial foi criada anteriormente na thread principal.
+        SwingUtilities.invokeLater(cliente::mostrar); // Monta e exibe a janela na EDT.
     }
 }
