@@ -6,16 +6,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
 
-/** Cliente de texto para usar o servidor à mão. Roda inteiro na thread main. */
-// APRESENTAÇÃO 2 — CLIENTE CONSOLE
-// FALA: Este cliente usa o terminal. Ele funciona de forma sequencial, na thread principal.
-// Vários clientes podem estar conectados ao servidor ao mesmo tempo.
+/**
+ * Este cliente permite ao usuário interagir com o servidor através do terminal.
+ * Utilizamos o teclado para escolher as operações e enviamos os pedidos por TCP.
+ * As operações são executadas de forma sequencial na thread principal (main):
+ * o cliente espera a resposta de um pedido antes de executar o próximo.
+ * Mesmo assim, vários clientes podem acessar o servidor ao mesmo tempo.
+ */
 public class ClienteConsole {
 
     static final int ASSENTOS_POR_FILEIRA = 20;
 
-    /** Desenha o mapa em fileiras A, B, C... de 20 assentos: L livre, R reservado, V vendido. */
-    // Método auxiliar: organiza o mapa em fileiras de até 20 assentos.
+    /**
+     * Este método organiza os assentos em fileiras de até 20 lugares
+     * e mostra o estado de cada assento no terminal.
+     * L significa livre, R significa reservado e V significa vendido.
+     */
     static String grade(String estados) {
         StringBuilder sb = new StringBuilder("    ");
         for (int coluna = 1; coluna <= Math.min(ASSENTOS_POR_FILEIRA, estados.length()); coluna++) {
@@ -31,20 +37,19 @@ public class ClienteConsole {
         return sb.append('\n').toString();
     }
 
-    // APRESENTAÇÃO 2.1 — INÍCIO E CONEXÃO
-    // FALA: Pegamos o endereço e a porta do servidor. Por padrão, usamos localhost e 5000.
+    // Aqui lemos os argumentos para obter o endereço e a porta do servidor. Se o usuário não
+    // informar esses valores, utilizamos localhost e a porta 5000.
     public static void main(String[] args) throws IOException {
         Map<String, String> a = Argumentos.ler(args);
         String host = a.getOrDefault("host", "localhost");
         int porta = Integer.parseInt(a.getOrDefault("porta", "5000"));
 
-        // FALA: Criamos a conexão TCP e usamos Scanner para ler o teclado.
-        // O try com recursos fecha automaticamente a conexão e o Scanner ao terminar.
+        // Utilizamos a classe ConexaoServidor para estabelecer a comunicação com o servidor e o
+        // Scanner para receber as informações digitadas pelo usuário.
         try (ConexaoServidor conexao = new ConexaoServidor(host, porta);
              Scanner teclado = new Scanner(System.in)) {
             System.out.println("Conectado a " + host + ":" + porta);
-            // APRESENTAÇÃO 2.2 — MENU
-            // FALA: O while mantém o menu aberto e o switch executa a opção escolhida.
+            // O while mantém o menu funcionando até que o usuário escolha sair do programa.
             while (true) {
                 System.out.println("""
 
@@ -53,7 +58,8 @@ public class ClienteConsole {
                         0) Sair""");
                 String opcao = perguntar(teclado, "Opção");
                 try {
-                    // Cada opção chama um método da classe ConexaoServidor.
+                    // O switch permite executar a operação escolhida pelo usuário, como
+                    // consultar, reservar, confirmar ou cancelar assentos.
                     switch (opcao) {
                         case "1" -> System.out.println(conexao.listar());
                         case "2" -> {
@@ -61,45 +67,46 @@ public class ClienteConsole {
                             System.out.print(grade(conexao.mapa(sessao)));
                             System.out.println("Assento = posição na fileira; ex.: B3 = assento " + (ASSENTOS_POR_FILEIRA + 3));
                         }
-                        // APRESENTAÇÃO 2.3 — EXEMPLO DE RESERVA
-                        // FALA: Quando o usuário escolhe 3, pedimos a sessão e os assentos.
-                        // Transformamos os valores digitados em uma lista de números.
+                        // Quando o usuário escolhe a opção 3, o sistema pede o número da sessão
+                        // e os números dos assentos.
                         case "3" -> {
                             int sessao = Integer.parseInt(perguntar(teclado, "Sessão"));
+                            // Transformamos os números separados por vírgulas em uma lista de
+                            // assentos.
                             List<Integer> assentos = Arrays.stream(perguntar(teclado, "Assentos (ex.: 5,6)").split(","))
                                     .map(String::trim).map(Integer::valueOf).toList();
-                            // FALA: Enviamos o pedido ao servidor e mostramos a resposta no terminal.
-                            // A thread principal espera a resposta antes de voltar ao menu.
+                            // Depois, enviamos a solicitação de reserva ao servidor e mostramos
+                            // a resposta no terminal. A thread principal precisa esperar essa
+                            // resposta antes de voltar ao menu.
                             System.out.println(conexao.reservar(sessao, assentos));
                         }
                         case "4" -> System.out.println(conexao.confirmar(Long.parseLong(perguntar(teclado, "Id da reserva"))));
                         case "5" -> System.out.println(conexao.cancelar(Long.parseLong(perguntar(teclado, "Id da reserva"))));
-                        // A espera na fila também bloqueia o console até a resposta do servidor.
-                        // No Swing, veremos como evitamos bloquear a interface.
+                        // Quando o usuário entra na fila de espera, a thread principal aguarda a
+                        // resposta do servidor por até 60 segundos, por padrão.
                         case "6" -> {
                             int sessao = Integer.parseInt(perguntar(teclado, "Sessão"));
                             System.out.println("Na fila... (até 60 s)");
                             System.out.println(conexao.esperar(sessao));
                         }
-                        // Fecha a conexão e termina o programa.
+                        // Quando o usuário escolhe sair, encerramos a conexão e terminamos o
+                        // programa.
                         case "0" -> {
                             conexao.sair();
                             return;
                         }
                         default -> System.out.println("Opção inválida.");
                     }
-                // Se o usuário digitar um número inválido, o menu continua funcionando.
                 } catch (NumberFormatException e) {
                     System.out.println("Número inválido: " + e.getMessage());
                 } catch (IllegalArgumentException e) {
-                    System.out.println(e.getMessage()); // ERRO do servidor: a conexão continua valendo
+                    System.out.println(e.getMessage()); // O servidor recusou o pedido, mas a conexão permanece aberta.
                 }
             }
         }
     }
 
-    // Mostra uma pergunta e lê a linha digitada pelo usuário.
-    // PRÓXIMO ARQUIVO: ClienteSwing.java.
+    // Este método mostra uma pergunta no terminal e retorna a informação digitada pelo usuário.
     private static String perguntar(Scanner teclado, String rotulo) {
         System.out.print(rotulo + ": ");
         return teclado.nextLine().trim();
